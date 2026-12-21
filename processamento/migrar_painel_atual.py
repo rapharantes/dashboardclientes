@@ -7,14 +7,12 @@ import sys
 
 from migrar_supabase import (
     MigrationError,
-    create_private_schema,
     supabase_connection,
-    verify_private_schema,
 )
 
 
-SCHEMA = "painel"
 COLLECTIONS = ("ops", "valores", "lotes")
+TABLES = {name: f"dashboard_{name}" for name in COLLECTIONS}
 
 
 def reject_constant(value):
@@ -52,27 +50,88 @@ def migrate(data, counts):
         from psycopg import sql
         from psycopg.types.json import Jsonb
 
-        create_private_schema(cursor, SCHEMA)
+        tables = {name: sql.Identifier("public", TABLES[name]) for name in COLLECTIONS}
         for collection in COLLECTIONS:
-            table = sql.Identifier(SCHEMA, collection)
-            cursor.execute(sql.SQL("""
-                CREATE TABLE {} (
-                    id TEXT PRIMARY KEY,
-                    data JSONB NOT NULL CHECK (jsonb_typeof(data) = 'object')
-                )
-            """).format(table))
-            with cursor.copy(sql.SQL("COPY {} (id, data) FROM STDIN").format(table)) as writer:
-                for document in data[collection]:
-                    writer.write_row((document["id"], Jsonb(document["data"])))
-            cursor.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(table))
+            cursor.execute(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(%s)",
+                (f"public.{TABLES[collection]}",),
+            )
+            if cursor.fetchone() != (True,):
+                raise MigrationError("Aplique dashboard_supabase.sql antes de importar.")
 
-        verify_private_schema(cursor, SCHEMA, counts)
+        cursor.execute(
+            sql.SQL("LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE").format(
+                sql.SQL(", ").join(tables.values())
+            )
+        )
+        for collection in COLLECTIONS:
+            cursor.execute(sql.SQL("SELECT count(*) FROM {}").format(tables[collection]))
+            if cursor.fetchone()[0] != 0:
+                raise MigrationError("O painel já contém dados. A importação inicial foi interrompida.")
+
+        for collection in COLLECTIONS:
+            with cursor.copy(sql.SQL("COPY {} (id, data, source_metadata) FROM STDIN").format(tables[collection])) as writer:
+                for document in data[collection]:
+                    metadata = {key: value for key, value in document.items() if key not in ("id", "data")}
+                    writer.write_row((document["id"], Jsonb(document["data"]), Jsonb(metadata)))
+            cursor.execute(sql.SQL("SELECT id, data, source_metadata FROM {}").format(tables[collection]))
+            loaded = {identifier: (body, metadata) for identifier, body, metadata in cursor.fetchall()}
+            expected = {
+                document["id"]: (
+                    document["data"],
+                    {key: value for key, value in document.items() if key not in ("id", "data")},
+                )
+                for document in data[collection]
+            }
+            if len(loaded) != counts[collection] or loaded != expected:
+                raise MigrationError(f"Conteúdo divergente em {collection}.")
+
+
+def write_mcp_sql(data, path):
+    payload = json.dumps({name: data[name] for name in COLLECTIONS}, ensure_ascii=True, separators=(",", ":"))
+    tag = "$dados_painel$"
+    while tag in payload:
+        tag = tag[:-1] + "_$"
+    block = "$importar_painel$"
+    while block in payload:
+        block = block[:-1] + "_$"
+
+    lines = [
+        f"DO {block}",
+        f"DECLARE payload jsonb := {tag}{payload}{tag}::jsonb;",
+        "BEGIN",
+        "    LOCK TABLE public.dashboard_ops, public.dashboard_valores, public.dashboard_lotes IN SHARE ROW EXCLUSIVE MODE;",
+    ]
+    for collection, table in TABLES.items():
+        lines.extend([
+            f"    IF EXISTS (SELECT 1 FROM public.{table}) THEN",
+            "        RAISE EXCEPTION 'O painel ja contem dados.';",
+            "    END IF;",
+        ])
+    for collection, table in TABLES.items():
+        lines.extend([
+            f"    INSERT INTO public.{table}(id, data, source_metadata)",
+            f"    SELECT doc->>'id', doc->'data', doc - 'id' - 'data' FROM jsonb_array_elements(payload->'{collection}') AS item(doc);",
+            f"    IF (SELECT count(*) FROM public.{table}) <> jsonb_array_length(payload->'{collection}')",
+            "       OR EXISTS (",
+            f"           SELECT 1 FROM jsonb_array_elements(payload->'{collection}') AS item(doc)",
+            f"           LEFT JOIN public.{table} AS stored ON stored.id = doc->>'id'",
+            "           WHERE stored.data IS DISTINCT FROM doc->'data'",
+            "              OR stored.source_metadata IS DISTINCT FROM doc - 'id' - 'data'",
+            "       ) THEN",
+            f"        RAISE EXCEPTION 'Conteudo divergente em {collection}.';",
+            "    END IF;",
+        ])
+    lines.extend(["END;", f"{block};", ""])
+    path.write_text("\n".join(lines), encoding="ascii")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arquivo", type=Path, help="Arquivo JSON exportado do painel Claude.")
-    parser.add_argument("--dry-run", action="store_true", help="Valide o arquivo sem conectar ao Supabase.")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--dry-run", action="store_true", help="Valide o arquivo sem conectar ao Supabase.")
+    options.add_argument("--sql-output", type=Path, help="Gere SQL local privado para importar via MCP.")
     args = parser.parse_args()
 
     try:
@@ -84,8 +143,12 @@ def main():
         if args.dry_run:
             print("Validação local concluída.")
             return 0
+        if args.sql_output:
+            write_mcp_sql(data, args.sql_output)
+            print(f"SQL de importação gerado ({args.sql_output.stat().st_size} bytes).")
+            return 0
         migrate(data, counts)
-        print(f"Importação concluída e contagens verificadas no schema {SCHEMA}.")
+        print("Importação concluída e conteúdo verificado nas tabelas do dashboard.")
         return 0
     except json.JSONDecodeError as exc:
         print(f"Erro: JSON inválido na linha {exc.lineno}, coluna {exc.colno}.", file=sys.stderr)

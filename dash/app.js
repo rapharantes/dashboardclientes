@@ -92,23 +92,49 @@ function telaCarteira(){const k=U.met,a=U.ano==='tudo'?anoHoje:+U.ano,L=[...ops.
   ${ADIT(k)&&rs.length?`<tr><td><b>Carteira</b></td>${ms.map((_,i)=>`<td class="tot">${fmt(rs.reduce((t,r)=>t+(r.v[i]||0),0),u)}</td>`).join('')}<td class="tot">${fmt(rs.reduce((t,r)=>t+(total(r.o,r.l,ms)||0),0),u)}</td></tr>`:''}</tbody></table></div>`}
 function telaHist(){return`<h1 style="font-size:28px;margin-bottom:14px">Alterações gravadas</h1>${lotes.map(b=>`<article class="lote glass"><div><b>${h(b.titulo)}</b><div class="mut">${new Date(b.quando).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})} · ${b.itens.length} ${b.itens.length===1?'valor':'valores'}${b.desfeito?' · desfeito':''}</div></div>${b.desfeito?'':`<button class="btn mini" data-desfazer="${h(b.id)}">Desfazer</button>`}<details><summary>Ver valores</summary>${b.texto?`<p class="mut">“${h(b.texto)}”</p>`:''}<ul>${b.itens.slice(0,200).map(i=>{const o=ops.get(i.op),l=o?.linhas.find(x=>x.id===i.l);return`<li>${h((o?.cliente||i.op)+(o&&o.operacao!=='Geral'?' '+o.operacao:'')+', '+(l?.n||i.l)+', '+MES[i.m-1]+'/'+i.a)}: ${fmt(i.de,l?.u)} → <b>${fmt(i.para,l?.u)}</b></li>`}).join('')}</ul></details></article>`).join('')||'<p class="mut">Nenhuma alteração ainda. Toda atualização feita aqui fica registrada e pode ser desfeita.</p>'}`}
 function recolhe(){document.body.classList.toggle('fechado',!!U.rec);const b=$('#rec'),t=U.rec?'Mostrar lista de clientes':'Recolher lista de clientes';b.setAttribute('aria-expanded',!U.rec);b.setAttribute('aria-label',t);b.title=t}
-function pinta(){if(pronto<2)return;if(!ops.size){$('#tela').innerHTML='<p>O painel está sem dados.</p>';return}if(!ops.has(U.op))U.op=[...ops.values()].sort((a,b)=>a.ordem-b.ordem)[0].id;
+function pinta(){if(pronto<2)return;if(!ops.size){$('#lista').innerHTML='';$('#selm').innerHTML='';$('#tela').innerHTML='<p>O painel está sem dados. Aguarde a importação dos resultados.</p>';return}if(!ops.has(U.op))U.op=[...ops.values()].sort((a,b)=>a.ordem-b.ordem)[0].id;
   const t=$('.tab'),pos=t&&t.dataset.k===U.aba+U.op?[t.scrollLeft,t.scrollTop]:null;document.querySelectorAll('[data-aba]').forEach(b=>b.setAttribute('aria-selected',b.dataset.aba===U.aba));lista();
   $('#tela').innerHTML=U.aba==='carteira'?telaCarteira():U.aba==='historico'?telaHist():telaCliente();const n=$('.tab');if(n){n.dataset.k=U.aba+U.op;if(pos)n.scrollTo(...pos);else if(U.aba==='cliente'){const on=n.querySelector('th.on');if(on&&on.offsetLeft+on.offsetWidth>n.clientWidth-140)n.scrollLeft=on.offsetLeft-n.clientWidth+on.offsetWidth+160}}lembra()}
 // ---------- gravação
 let fila=Promise.resolve();
-function gravar(itens,titulo,texto,tipo){return fila=fila.catch(()=>{}).then(async()=>{if(!db)throw Error('O banco do painel não está disponível nesta tela.');const g=new Map();for(const i of itens){const k=chv(i.op,i.a);(g.get(k)||g.set(k,[]).get(k)).push(i)}
-  const feitos=[];for(const[k,L]of g){const s=await db.doc('valores/'+k).get(),d=s.exists?JSON.parse(JSON.stringify(s.data())):{op:L[0].op,ano:L[0].a,v:{}};d.v??={};d.org??={};d.parcial??={};
-    for(const i of L){const v=d.v[i.l]??=Array(12).fill(null);i.de=v[i.m-1]??null;v[i.m-1]=i.para;if(v.every(x=>x==null))delete d.v[i.l];d.org[i.l+'|'+i.m]=[tipo,hoje];if(i.parc!==undefined){if(i.parc)d.parcial[i.m]=i.parc;else delete d.parcial[i.m]}}
-    await db.doc('valores/'+k).set(d);vals.set(k,d);motores.delete(k);vazios.clear();feitos.push(...L)}
-  const id='l'+Date.now();await db.doc('lotes/'+id).set({quando:new Date().toISOString(),titulo,texto:(texto||'').slice(0,600),tipo,itens:feitos.map(({op,l,a,m,de,para})=>({op,l,a,m,de,para}))});pinta();return id})}
-async function desfazer(id){const b=lotes.find(x=>x.id===id);if(!b||b.desfeito)return;await gravar(b.itens.map(i=>({op:i.op,l:i.l,a:i.a,m:i.m,para:i.de})),'Desfeito: '+b.titulo,'','desfeito');await db.doc('lotes/'+id).update({desfeito:true});toast('Alteração desfeita')}
+function gravar(itens,titulo,texto,tipo,desfazerId=null){return fila=fila.catch(()=>{}).then(async()=>{
+  if(!db)throw Error('O banco do painel não está disponível nesta tela.');
+  const banco=db,g=new Map(),feitos=[],mudancas=[];
+  for(const i of itens){const k=chv(i.op,i.a);(g.get(k)||g.set(k,[]).get(k)).push(i)}
+  const atualizaCache=(k,d)=>{vals.set(k,d);motores.delete(k);vazios.clear()};
+  for(const[k,L]of g){
+    const s=await banco.doc('valores/'+k).get(),antes=s.exists?s.data():null,d=antes?JSON.parse(JSON.stringify(antes)):{op:L[0].op,ano:L[0].a,v:{}};
+    d.v??={};d.org??={};d.parcial??={};
+    for(const i of L){
+      const v=d.v[i.l]??=Array(12).fill(null);i.de=v[i.m-1]??null;
+      if(banco.isSupabase&&Object.hasOwn(i,'esperado')&&i.de!==i.esperado)throw Error('Este valor já mudou. Confira o painel antes de aplicar a alteração.');
+      v[i.m-1]=i.para;if(v.every(x=>x==null))delete d.v[i.l];d.org[i.l+'|'+i.m]=[tipo,hoje];
+      if(i.parc!==undefined){if(i.parc)d.parcial[i.m]=i.parc;else delete d.parcial[i.m]}
+    }
+    if(banco.commit)mudancas.push({id:k,before:antes,data:d});
+    else {await banco.doc('valores/'+k).set(d);atualizaCache(k,d)}
+    feitos.push(...L);
+  }
+  const id='l'+(self.crypto?.randomUUID?.()||Date.now()+Math.random().toString(36).slice(2));
+  const lote={quando:new Date().toISOString(),titulo,texto:(texto||'').slice(0,600),tipo,itens:feitos.map(({op,l,a,m,de,para})=>({op,l,a,m,de,para}))};
+  if (banco.commit) {
+    await banco.commit(mudancas,{id,data:lote},desfazerId);
+    if(db!==banco)throw Error('Sua sessão foi encerrada.');
+    for(const m of mudancas)atualizaCache(m.id,m.data);
+    lotes=[{...lote,id},...lotes.filter(b=>b.id!==id).map(b=>b.id===desfazerId?{...b,desfeito:true}:b)].slice(0,60);
+  } else {
+    await banco.doc('lotes/'+id).set(lote);
+    if(desfazerId)await banco.doc('lotes/'+desfazerId).update({desfeito:true});
+  }
+  pinta();return id;
+})}
+async function desfazer(id){const b=lotes.find(x=>x.id===id);if(!b||b.desfeito)return;const itens=db?.isSupabase?[...b.itens].reverse():b.itens;await gravar(itens.map(i=>({op:i.op,l:i.l,a:i.a,m:i.m,para:i.de,esperado:i.para})),'Desfeito: '+b.titulo,'','desfeito',id);toast('Alteração desfeita')}
 let tt;function toast(m,id){const t=$('#toast');t.innerHTML=`<span>${h(m)}</span>${id?`<button class="btn mini" data-desfazer="${h(id)}">Desfazer</button>`:''}`;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,id?9000:5000)}
 const erro=e=>toast(e?.message||'Não deu certo. Tente de novo.');
 function lerNum(s,u){s=s.trim();if(!s||s==='-'||s==='–')return null;const p=s.includes('%');s=s.replace(/[R$\s%x]/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');else if(/^-?\d{1,3}(\.\d{3})+$/.test(s))s=s.replace(/\./g,'');const n=Number(s);if(!isFinite(n))return NaN;return u==='pct'&&(p||Math.abs(n)>1.5)?n/100:n}
-function editar(td){const tr=td.closest('tr[data-l]'),op=ops.get(U.op),l=op.linhas.find(x=>x.id===tr.dataset.l),[a,m]=td.dataset.c.split('-').map(Number),v=val(op,l.id,a,m);if(td.querySelector('input'))return;
+function editar(td){const tr=td.closest('tr[data-l]'),op=ops.get(U.op),l=op.linhas.find(x=>x.id===tr.dataset.l),[a,m]=td.dataset.c.split('-').map(Number),v=val(op,l.id,a,m),antes=bruto(op,l.id,a,m);if(td.querySelector('input'))return;
   const i=document.createElement('input');i.setAttribute('aria-label',l.n+' '+MES[m-1]);i.value=v==null?'':l.u==='pct'?NF(2,v*100)+'%':String(+v.toFixed(4)).replace('.',',');td.textContent='';td.append(i);i.focus();i.select();let fim=0;
-  const ok=async()=>{if(fim++)return;const n=lerNum(i.value,l.u);if(Number.isNaN(n)){toast('Use só números, por exemplo 1.234,56');return pinta()}if(n===v||n!=null&&v!=null&&Math.abs(n-v)<1e-4)return pinta();td.textContent=fmt(n,l.u);try{const id=await gravar([{op:op.id,l:l.id,a,m,para:n}],`${op.cliente}: ${l.n} de ${MES[m-1]}/${a}`,'','manual');toast('Valor gravado',id)}catch(e){erro(e);pinta()}};
+  const ok=async()=>{if(fim++)return;const n=lerNum(i.value,l.u);if(Number.isNaN(n)){toast('Use só números, por exemplo 1.234,56');return pinta()}if(n===v||n!=null&&v!=null&&Math.abs(n-v)<1e-4)return pinta();td.textContent=fmt(n,l.u);try{const id=await gravar([{op:op.id,l:l.id,a,m,para:n,esperado:antes}],`${op.cliente}: ${l.n} de ${MES[m-1]}/${a}`,'','manual');toast('Valor gravado',id)}catch(e){erro(e);pinta()}};
   i.onkeydown=e=>{if(e.key==='Enter')ok();if(e.key==='Escape'){fim=1;pinta()}};i.onblur=ok}
 // ---------- gaveta
 let volta;function abre(t,html,rodape){volta??=document.activeElement;$('#gt').textContent=t;$('#gm').innerHTML=html;$('#gf').innerHTML=rodape||'';$('#gf').hidden=!rodape;if($('#gav').hidden){$('#gav').hidden=false;$('[data-fechar]').focus()}}
@@ -125,7 +151,7 @@ const A={modo:'conector',alvo:'op',meses:null,texto:'',arqs:[]};let rev=null,ocu
 // meses do ano até hoje; em janeiro a março entram também os últimos do ano anterior
 const mesesAno=()=>{let x={a:anoHoje,m:mesHoje};const r=[];while(r.length<Math.max(4,mesHoje)){r.unshift(x);x=ant(x)}return r};
 function mesesOpc(){let x={a:anoHoje,m:mesHoje};const r=[];for(let i=0;i<4;i++){r.push(x);x=ant(x)}return r}
-function telaAt(){const op=ops.get(U.op);A.meses??=[`${anoHoje}-${mesHoje}`,...(+hoje.slice(8)<=7?[(p=>`${p.a}-${p.m}`)(ant({a:anoHoje,m:mesHoje}))]:[])];
+function telaAt(){const op=ops.get(U.op);if(db?.isSupabase&&!self.claude?.use){abre('Atualizar dados','<p>Para atualizar valores nesta versão, feche este painel e clique diretamente em um valor editável da tabela do cliente.</p><p class="mut">As consultas aos conectores e a interpretação de arquivos dependem das integrações do Claude.</p>','');return}A.meses??=[`${anoHoje}-${mesHoje}`,...(+hoje.slice(8)<=7?[(p=>`${p.a}-${p.m}`)(ant({a:anoHoje,m:mesHoje}))]:[])];
   const alvo=`<label class="cp" for="alvo">Onde aplicar</label><select id="alvo"><option value="op">${h(op.cliente+(op.operacao==='Geral'?'':' · '+op.operacao))}</option>${[...ops.values()].filter(o=>o.cid===op.cid).length>1?`<option value="cid" ${A.alvo==='cid'?'selected':''}>${h(op.cliente)} (todas as operações)</option>`:''}<option value="todos" ${A.alvo==='todos'?'selected':''}>Todos os clientes</option></select>`;
   const abas=`<div class="abas" style="display:inline-flex"><button data-am="conector" aria-selected="${A.modo==='conector'}">Conectores</button><button data-am="texto" aria-selected="${A.modo==='texto'}">Arquivo ou texto</button></div>`;
   if(A.modo==='conector')abre('Atualizar dados',`${abas}<p class="mut">Busca Google Ads, Meta Ads e GA4 pelo Reportei e os leads pela EXPAD. Metas, vendas e números que o cliente envia não são alterados.</p>${alvo}<label class="cp">Meses</label><div class="chips">${mesesAno().map(x=>{const k=`${x.a}-${x.m}`;return`<button class="btn ${A.meses.includes(k)?'on':''}" data-am-mes="${k}" aria-pressed="${A.meses.includes(k)}">${rotMes(x)}</button>`}).join('')}</div><div id="prog" role="status"></div>`,`<button class="btn pri" data-buscar>Buscar números</button><span class="mut">Você confere antes de gravar.</span>`);
@@ -182,7 +208,9 @@ ${tx||'(nenhum arquivo de texto)'}`;
 async function gravaRev(b){const L=rev.itens.filter(i=>i.ok),r=rev;if(!L.length)return toast('Marque pelo menos um valor');b.disabled=true;try{const id=await gravar(L.map(i=>({...i})),r.titulo,r.texto,r.tipo);if(r.limpa){A.texto='';A.arqs=[]}fecha();toast(`${L.length} ${L.length===1?'valor gravado':'valores gravados'}`,id)}catch(e){b.disabled=false;erro(e)}}
 function csv(){const op=ops.get(U.op),ms=meses(op),ref=mesRef(op,ms),{L}=linhasTela(op,ms,ref),n=(v,u)=>v==null?'':String(+v.toFixed(u==='pct'?5:2)).replace('.',',');const q=s=>`"${String(s).replace(/"/g,'""').replace(/^([=+@-])/,"'$1")}"`;
   const t='\ufeff'+[['Bloco','Métrica','Nome padrão','Unidade',...ms.map(rotMes),'Total'].join(';'),...L.map(l=>[q(SEC[l.s][0]),q(l.n),q(l.p),l.u,...ms.map(x=>n(val(op,l.id,x.a,x.m),l.u)),n(total(op,l,ms),l.u)].join(';'))].join('\n');
-  claude.use('downloads').then(d=>{if(!d)throw Error('O download não está disponível nesta tela.');return d.save({filename:`${op.id}-${U.ano}.csv`,data:new Blob([t],{type:'text/csv'})})}).catch(e=>{if(e.code!=='declined'&&e.code!=='cancelled')erro(e)})}
+  const filename=`${op.id}-${U.ano}.csv`,data=new Blob([t],{type:'text/csv'});
+  if(self.claude?.use){claude.use('downloads').then(d=>{if(!d)throw Error('O download não está disponível nesta tela.');return d.save({filename,data})}).catch(e=>{if(e.code!=='declined'&&e.code!=='cancelled')erro(e)});return}
+  const url=URL.createObjectURL(data),link=document.createElement('a');link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 // ---------- eventos
 document.addEventListener('click',e=>{const t=e.target.closest('button,[data-c]');if(!t)return;const d={...t.dataset};
   if('rec'in d){U.rec=!U.rec;recolhe();pinta();return}
@@ -191,7 +219,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('button,[data-c]'
   if(d.op){U.op=d.op;U.aba='cliente';U.mes=null;location.hash=d.op;pinta();scrollTo(0,0)}else if(d.aba){U.aba=d.aba;if(d.aba!=='cliente')location.hash=d.aba;else location.hash=U.op;pinta()}else if(d.visao){U.visao=d.visao;pinta()}else if(d.mes){const[a,m]=d.mes.split('-').map(Number);U.mes={a,m};pinta()}else if(d.met){U.met=d.met;pinta()}
   else if(d.linha)detalhe(d.linha);else if('csv'in d)csv();else if('fechar'in d){abortar=1;fecha()}else if('atualizar'in d){if(ops.size){if($('#txt'))A.texto=$('#txt').value;telaAt()}}else if(d.am){if($('#txt'))A.texto=$('#txt').value;A.modo=d.am;telaAt()}else if(d.amMes){A.meses=A.meses.includes(d.amMes)?A.meses.filter(x=>x!==d.amMes):[...A.meses,d.amMes];telaAt()}
   else if('buscar'in d)buscar();else if('interpretar'in d)interpretar();else if('gravar'in d)gravaRev(t);else if('marcar'in d){const todos=rev.itens.every(i=>i.ok);rev.itens.forEach(i=>i.ok=!todos);document.querySelectorAll('[data-rv]').forEach(c=>c.checked=!todos);$('#ng').textContent=rev.itens.filter(i=>i.ok).length}
-  else if(d.tira){A.arqs.splice(+d.tira,1);arqsTela()}else if(d.desfazer){t.disabled=true;$('#toast').hidden=true;desfazer(d.desfazer).catch(erro)}else if(d.solta){const[l,a,m]=d.solta.split('|'),op=ops.get(U.op);gravar([{op:op.id,l,a:+a,m:+m,para:null}],`${op.cliente}: fórmula de volta em ${op.linhas.find(x=>x.id===l).n}`,'','manual').then(id=>{detalhe(l);toast('Fórmula restaurada',id)}).catch(erro)}
+  else if(d.tira){A.arqs.splice(+d.tira,1);arqsTela()}else if(d.desfazer){t.disabled=true;$('#toast').hidden=true;desfazer(d.desfazer).catch(e=>{erro(e);t.disabled=false})}else if(d.solta){const[l,a,m]=d.solta.split('|'),op=ops.get(U.op);gravar([{op:op.id,l,a:+a,m:+m,para:null,esperado:bruto(op,l,+a,+m)}],`${op.cliente}: fórmula de volta em ${op.linhas.find(x=>x.id===l).n}`,'','manual').then(id=>{detalhe(l);toast('Fórmula restaurada',id)}).catch(erro)}
   else if(d.c){const op=ops.get(U.op),l=op.linhas.find(x=>x.id===t.closest('tr').dataset.l);if(t.classList.contains('ed'))editar(t);else detalhe(l.id)}});
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='fano'){U.ano=t.value;U.mes=null;pinta()}else if(t.id==='fsec'){U.sec=t.value;pinta()}else if(t.id==='fso'){U.so=t.value;pinta()}else if(t.id==='selm'){U.op=t.value;U.aba='cliente';U.mes=null;location.hash=U.op;pinta()}else if(t.id==='alvo')A.alvo=t.value;else if(t.id==='arq'){A.arqs.push(...t.files);t.value='';arqsTela()}else if(t.dataset.rv){rev.itens[+t.dataset.rv].ok=t.checked;$('#ng').textContent=rev.itens.filter(i=>i.ok).length}});
 document.addEventListener('input',e=>{if(e.target.id==='busca')lista();if(e.target.id==='txt'){A.texto=e.target.value;self.claude?.hot?.snapshot?.(()=>({texto:A.texto,alvo:A.alvo,aberto:1}))}});
@@ -201,13 +229,19 @@ const rota=()=>{const x=location.hash.slice(1);if(x==='carteira'||x==='historico
 addEventListener('hashchange',()=>{rota();pinta()});
 // ---------- início
 recolhe();
+function limpaSessao(){db=null;ops.clear();vals.clear();lotes=[];motores.clear();vazios.clear();pronto=0;abortar=1;rev=null;A.texto='';A.arqs=[];U.op=null;$('#busca').value='';$('#lista').textContent='';$('#selm').textContent='';$('#tela').textContent='';$('#gm').textContent='';$('#gf').textContent='';$('#gav').hidden=true;$('#toast').textContent='';$('#toast').hidden=true;try{localStorage.removeItem('painel-ui');history.replaceState(null,'',location.pathname+location.search)}catch{}}
 function inicia(d){if(d?.texto){A.texto=d.texto;A.alvo=d.alvo||'op';A.modo='texto'}
-(async()=>{db=self.claude?await claude.use('db'):null;if(self.__demo)db=self.__demo;if(!db){$('#estado').textContent='';$('#tela').innerHTML='<p>Entre na sua conta Claude para ver os dados.</p>';return}
-  const lento=setTimeout(()=>{$('#estado').textContent='A conexão está demorando. Continuo tentando.'},10000);const fim=e=>{clearTimeout(lento);$('#estado').textContent=e.code==='revoked'?'O acesso aos dados foi encerrado. Recarregue a página.':'Não consegui ler os dados. Recarregue a página.'};
-  const foi=()=>{if(++pronto>=2){clearTimeout(lento);$('#estado').textContent='';if(pronto===2){rota();pinta();if(d?.aberto)telaAt()}}};let r1=0,r2=0;
+(async()=>{
+  if(self.__demo||self.claude?.use){db=self.__demo||await claude.use('db');document.body.classList.remove('auth-pendente')}
+  else db=await self.AcessoSupabase.connect({onDenied:limpaSessao});
+  if(!db){if(self.claude){$('#estado').textContent='';$('#tela').innerHTML='<p>Entre na sua conta Claude para ver os dados.</p>'}return}
+  const lento=setTimeout(()=>{$('#estado').textContent='A conexão está demorando. Continuo tentando.'},10000),falhas=new Set();const fim=nome=>e=>{falhas.add(nome);clearTimeout(lento);$('#estado').textContent=e.code==='revoked'?'O acesso aos dados foi encerrado. Recarregue a página.':db?.isSupabase?'Não consegui ler os dados. Tentando reconectar…':'Não consegui ler os dados. Recarregue a página.'};
+  const foi=()=>{if(++pronto>=2){clearTimeout(lento);if(!falhas.size)$('#estado').textContent='';if(pronto===2){rota();pinta();if(d?.aberto&&ops.size)telaAt()}}};let r1=0,r2=0;
   const livre=()=>!document.querySelector('td input');
-  db.collection('ops').onSnapshot(s=>{if(!s.size&&s.metadata?.fromCache)return;ops=new Map(s.docs.map(x=>[x.id,{id:x.id,...x.data()}]));motores.clear(),vazios.clear();if(!r1++)foi();else if(livre())pinta()},fim);
-  db.collection('valores').limit(1000).onSnapshot(s=>{if(!s.size&&s.metadata?.fromCache)return;vals=new Map(s.docs.map(x=>[x.id,x.data()]));motores.clear(),vazios.clear();if(!r2++)foi();else if(livre())pinta()},fim);
-  db.collection('lotes').orderBy('quando','desc').limit(60).onSnapshot(s=>{lotes=s.docs.map(x=>({id:x.id,...x.data()}));if(U.aba==='historico')pinta()},()=>{})})()}
+  const conectado=nome=>{falhas.delete(nome);if(pronto>=2&&!falhas.size)$('#estado').textContent=''};
+  db.collection('ops').onSnapshot(s=>{if(!s.size&&s.metadata?.fromCache)return;ops=new Map(s.docs.map(x=>[x.id,{...x.data(),id:x.id}]));motores.clear(),vazios.clear();if(!r1++)foi();else if(livre())pinta();conectado('ops')},fim('ops'));
+  const valoresQuery=db.collection('valores');(db.isSupabase?valoresQuery:valoresQuery.limit(1000)).onSnapshot(s=>{if(!s.size&&s.metadata?.fromCache)return;vals=new Map(s.docs.map(x=>[x.id,x.data()]));motores.clear(),vazios.clear();if(!r2++)foi();else if(livre())pinta();conectado('valores')},fim('valores'));
+  db.collection('lotes').orderBy('quando','desc').limit(60).onSnapshot(s=>{lotes=s.docs.map(x=>({...x.data(),id:x.id}));if(U.aba==='historico')pinta();conectado('lotes')},db.isSupabase?fim('lotes'):()=>{})
+})().catch(()=>{$('#login-status').textContent='Não foi possível conectar ao painel. Recarregue a página.';$('#estado').textContent='Não foi possível conectar ao painel.'})}
 if(self.claude?.hot?.ready)claude.hot.ready(inicia);else inicia(self.claude?.hot?.data);
 }

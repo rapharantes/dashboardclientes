@@ -15,7 +15,19 @@ h1,h2,h3,.num{font-family:'Neurial Grotesk',system-ui,sans-serif;font-weight:700
 .btn{min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--borda);background:var(--pill);font-weight:500;white-space:nowrap}.btn:hover{border-color:var(--soft)}.btn.on,.btn.pri{background:var(--primary);border-color:var(--primary);color:#fff}.btn:disabled{opacity:.45;cursor:default}.btn.mini{min-height:32px;padding:0 12px;font-size:13px}
 .mut{color:var(--muted)}.bom{color:var(--ok)}.mau{color:var(--ruim)}[hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-</style></head><body>
+</style><style>
+.auth-pendente .topo,.auth-pendente .corpo,.auth-pendente #gav,.auth-pendente #toast{display:none!important}
+body:not(.auth-pendente) .auth-page{display:none}
+.auth-page{display:grid;place-items:center;min-height:100vh;padding:24px 16px}
+.auth-card{width:100%;max-width:430px;padding:32px}.auth-card .logo-auth{height:30px;margin-bottom:24px}
+:root[data-theme=light] .logo-auth{filter:brightness(0)}
+.auth-card h1{font-size:25px;line-height:1.2}.auth-card p{margin:8px 0 22px}
+.auth-card label{display:block;font-weight:500;margin:14px 0 5px}.auth-card input{width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--borda);border-radius:10px;background:var(--pill)}
+.auth-card .btn{width:100%;margin-top:14px}.auth-card #login-status{margin:14px 0 0;overflow-wrap:anywhere;color:var(--muted)}.auth-card #login-status:empty{display:none}
+</style></head><body class="auth-pendente">
+<section class="auth-page" aria-label="Acesso ao painel"><div class="auth-card glass"><img class="logo-auth" src="logo-acesso-white.png" alt="Acesso"><h1>Entre no painel de clientes</h1><p class="mut">Acesso exclusivo à equipe autorizada.</p>
+<form id="login-form" hidden><label for="login-email">E-mail</label><input id="login-email" type="email" autocomplete="username" required><label for="login-password">Senha</label><input id="login-password" type="password" autocomplete="current-password" required><button class="btn pri" type="submit">Entrar</button><button class="btn" id="login-link" type="button">Enviar link de acesso por e-mail</button></form>
+<p id="login-status" role="status" aria-live="polite">Conectando ao Supabase…</p></div></section>
 <style>
 body::before,body::after{content:'';position:fixed;z-index:-1;width:520px;height:520px;border-radius:50%;filter:blur(100px);opacity:var(--blob);pointer-events:none}body::before{background:#0047FF;top:-180px;left:-120px}body::after{background:#3341E3;bottom:-240px;right:-140px}
 .topo{display:flex;gap:14px;align-items:center;padding:14px 22px;border-bottom:1px solid var(--borda)}.topo img{height:26px}:root[data-theme=light] .topo img{filter:brightness(0)}
@@ -28,7 +40,7 @@ body::before,body::after{content:'';position:fixed;z-index:-1;width:520px;height
 .sel-m{display:none}.fechado .sel-m{display:block;width:100%;max-width:420px;min-height:44px;border-radius:12px;border:1px solid var(--borda);background:var(--painel);padding:0 12px;margin-bottom:12px}
 @media(max-width:1000px){.corpo{grid-template-columns:minmax(0,1fr);padding:14px}.lado{display:none}.sel-m{display:block;width:100%;min-height:44px;border-radius:12px;border:1px solid var(--borda);background:var(--painel);padding:0 12px;font-size:16px;margin-bottom:12px}.topo{flex-wrap:wrap;padding:12px 14px}.topo .esp,.btn.rec{display:none}.fechado .sel-m{max-width:none}}
 </style>
-<header class="topo"><button class="btn rec" id="rec" data-rec aria-controls="lado" aria-expanded="true" aria-label="Recolher lista de clientes" title="Recolher lista de clientes"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="st" d="M16 9l-3 3 3 3"/></svg></button><img src="logo-acesso-white.png" alt="Acesso"><div class="abas" role="tablist"><button role="tab" data-aba="cliente" aria-selected="true">Cliente</button><button role="tab" data-aba="carteira" aria-selected="false">Carteira</button><button role="tab" data-aba="historico" aria-selected="false">Alterações</button></div><span class="esp"></span><span class="mut" id="estado" role="status">Carregando dados…</span><button class="btn pri" data-atualizar>Atualizar dados</button></header>
+<header class="topo"><button class="btn rec" id="rec" data-rec aria-controls="lado" aria-expanded="true" aria-label="Recolher lista de clientes" title="Recolher lista de clientes"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="st" d="M16 9l-3 3 3 3"/></svg></button><img src="logo-acesso-white.png" alt="Acesso"><div class="abas" role="tablist"><button role="tab" data-aba="cliente" aria-selected="true">Cliente</button><button role="tab" data-aba="carteira" aria-selected="false">Carteira</button><button role="tab" data-aba="historico" aria-selected="false">Alterações</button></div><span class="esp"></span><span class="mut" id="estado" role="status">Carregando dados…</span><button class="btn pri" data-atualizar>Atualizar dados</button><button class="btn" id="sair" hidden>Sair</button></header>
 <div class="corpo"><nav class="lado glass" id="lado" aria-label="Clientes"><input id="busca" type="search" placeholder="Buscar cliente" aria-label="Buscar cliente"><div id="lista"></div></nav>
 <main><select class="sel-m" id="selm" aria-label="Cliente"></select><div id="tela"><p class="mut">Buscando os resultados dos clientes…</p></div></main></div>
 <style>
@@ -59,5 +71,5 @@ body::before,body::after{content:'';position:fixed;z-index:-1;width:520px;height
 </style>
 <aside class="gav" id="gav" role="dialog" aria-modal="false" aria-labelledby="gt" hidden><header><h2 id="gt"></h2><button class="btn mini" data-fechar>Fechar</button></header><div class="mio" id="gm"></div><footer id="gf" hidden></footer></aside>
 <div class="toast" id="toast" role="status" hidden></div>
-<script src="motor.js"></script><script src="coleta-config.local.js"></script><script src="coleta.js"></script><script src="app.js"></script>
+<script src="motor.js"></script><script src="coleta-config.local.js"></script><script src="coleta.js"></script><script src="supabase-store.js"></script><script src="app.js"></script>
 </body></html>
