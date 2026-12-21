@@ -1,0 +1,18 @@
+# Repositório público: incluir explicitamente apenas código revisado.
+/*
+!/.gitignore
+!/dash/
+!/processamento/
+
+/dash/*
+!/dash/index.html
+!/dash/app.js
+!/dash/motor.js
+!/dash/coleta.js
+!/dash/README.md
+!/dash/favicon.svg
+!/dash/logo-acesso-white.png
+
+/processamento/*
+!/processamento/migrar_supabase.py
+!/processamento/migrar_painel_atual.py
